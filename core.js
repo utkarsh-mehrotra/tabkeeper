@@ -1,13 +1,27 @@
 export { matcher, format, parseUrls, parseOneTab, validSessions, cleanTags } from './parse.js';
-export const DEFAULTS = { autoMinutes: 5, keepAuto: 48, lazy: true, dedupeOnSave: false, confirmOver: 15 };
+export const DEFAULTS = { autoMinutes: 5, keepAuto: 48, lazy: true, dedupeOnSave: false, confirmOver: 15, syncHistory: true };
 const OWN = chrome.runtime.getURL('');
-let q = Promise.resolve();
-const lock = fn => (q = q.then(fn, fn));
+// One lock across the service worker and every dashboard page (Web Locks), so read-modify-writes don't interleave.
+const lock = fn => navigator.locks.request('tabkeeper', fn);
 
 export const settings = async () => ({ ...DEFAULTS, ...(await chrome.storage.local.get('settings')).settings });
+export const patchSettings = patch => lock(async () => chrome.storage.local.set({ settings: { ...(await settings()), ...patch } }));
 export const sessions = async () => (await chrome.storage.local.get('sessions')).sessions || [];
 export const trash = async () => (await chrome.storage.local.get('trash')).trash || [];
 const put = s => chrome.storage.local.set({ sessions: s });
+// Deletions recorded for sync: [{id, t, auto, prune?}], newest first, max 500, 30 days. prune = keepAuto housekeeping (device-local).
+export const tombstones = async () => (await chrome.storage.local.get('tombstones')).tombstones || [];
+const tomb = async (gone, keep = true, prune = false) => {
+  const now = Date.now(), ids = new Set(gone.map(s => s.id));
+  const t = [...(keep ? gone.map(s => ({ id: s.id, t: now, auto: !!s.auto, ...(prune && { prune }) })) : []), ...(await tombstones()).filter(x => !ids.has(x.id))];
+  await chrome.storage.local.set({ tombstones: t.filter(x => now - x.t < 30 * 864e5).slice(0, 500) });
+};
+// keepAuto pruning. Prune tombstones only stop this device re-pulling them; other devices' copies are untouched.
+const prune = async (all, cfg) => {
+  const drop = new Set(all.filter(x => x.auto).slice(cfg.keepAuto).map(x => x.id));
+  if (drop.size) await tomb(all.filter(x => drop.has(x.id)), true, true);
+  return all.filter(x => !drop.has(x.id));
+};
 
 export const savable = u => !!u && !u.startsWith(OWN) && !/^(chrome:\/\/newtab|chrome:\/\/new-tab-page|about:blank)/.test(u);
 const norm = u => u.replace(/#.*$/, '');
@@ -38,20 +52,28 @@ async function insert(snap, name, auto) {
   const cfg = await settings();
   if (!snap.windows.length) return null;
   let all = await sessions();
-  const s = { id: crypto.randomUUID(), name: name || new Date().toLocaleString(), created: Date.now(), auto, ...snap };
+  const now = Date.now(), s = { id: crypto.randomUUID(), name: name || new Date().toLocaleString(), created: now, updated: now, auto, ...snap };
   if (auto) {
     const last = all.find(x => x.auto);
     if (last && sig(last) === sig(s)) return null;
   }
   all.unshift(s);
-  const autos = all.filter(x => x.auto);
-  if (autos.length > cfg.keepAuto) {
-    const drop = new Set(autos.slice(cfg.keepAuto).map(x => x.id));
-    all = all.filter(x => !drop.has(x.id));
-  }
-  await put(all);
+  await put(await prune(all, cfg));
   return s;
 }
+
+// Apply a sync plan: upsert pulled sessions, move remotely-deleted ones to trash (no new tombstone).
+// planned: Map id -> local version when the plan was made (absent = didn't exist); ids changed since are skipped and
+// get pushed next sync. A local `track` is kept. No pruning here: the next local insert prunes.
+export const applySync = (pull, del, planned) => lock(async () => {
+  const all = await sessions(), byId = new Map(all.map(s => [s.id, s]));
+  const same = id => { const c = byId.get(id); return (c ? c.updated ?? c.created : undefined) === planned.get(id); };
+  const up = pull.filter(s => same(s.id)).map(s => ({ ...s, ...(byId.get(s.id)?.track != null && { track: byId.get(s.id).track }) }));
+  const dl = new Set(del.filter(same)), ids = new Set([...up.map(s => s.id), ...dl]), gone = all.filter(s => dl.has(s.id));
+  if (up.length) await tomb(up, false); // pulled = alive again
+  await put([...up, ...all.filter(s => !ids.has(s.id))].sort((a, b) => b.created - a.created));
+  if (gone.length) await chrome.storage.local.set({ trash: [...gone, ...(await trash())].slice(0, 20) });
+});
 
 // Merge imported sessions: skip ids already stored or repeated in the list. Returns count added.
 export const importSessions = list => lock(async () => {
@@ -64,7 +86,7 @@ export const importSessions = list => lock(async () => {
 export const patchSession = (id, patch) => lock(async () => {
   const all = await sessions();
   const s = all.find(x => x.id === id);
-  if (s) Object.assign(s, patch);
+  if (s) Object.assign(s, patch, { updated: Date.now() });
   await put(all);
 });
 
@@ -75,6 +97,7 @@ export const addTabs = (id, tabs) => lock(async () => {
   if (!s) return 0;
   const have = new Set(flat(s).map(t => t.url)), add = tabs.filter(t => !have.has(t.url) && have.add(t.url));
   s.windows.at(-1).tabs.push(...add.map(t => ({ url: t.url, title: t.title || '', pinned: false, group: null })));
+  if (add.length) s.updated = Date.now();
   await put(all);
   return add.length;
 });
@@ -89,6 +112,7 @@ const editSession = async (id, fn) => {
     if (fn(s) === false) return null;
     s.windows = s.windows.filter(w => w.tabs.length);
     if (!s.windows.length) return 'empty';
+    s.updated = Date.now();
     await put(all);
     return prev;
   });
@@ -138,6 +162,7 @@ export const deleteSession = id => lock(async () => {
   const s = all.find(x => x.id === id);
   await put(all.filter(x => x.id !== id));
   if (s) await chrome.storage.local.set({ trash: [s, ...(await trash())].slice(0, 20) });
+  if (s) await tomb([s]);
 });
 
 export const undelete = id => lock(async () => {
@@ -145,7 +170,8 @@ export const undelete = id => lock(async () => {
   const s = t.find(x => x.id === id);
   if (!s) return;
   await chrome.storage.local.set({ trash: t.filter(x => x.id !== id) });
-  await put([s, ...(await sessions())].sort((a, b) => b.created - a.created));
+  await tomb([s], false);
+  await put([{ ...s, updated: Date.now() }, ...(await sessions())].sort((a, b) => b.created - a.created));
 });
 
 // sel: Set of "wi:ti" keys, or undefined for everything. mode: original | single | current | replace

@@ -119,9 +119,9 @@ async function renderTabs() {
   }
 }
 async function renderSide() {
-  const wins = await liveTabs(), n = wins.reduce((a, w) => a + w.tabs.length, 0), all = await C.sessions();
+  const wins = await liveTabs(), n = wins.reduce((a, w) => a + w.tabs.length, 0), all = await C.sessions(), email = (await chrome.storage.local.get('auth')).auth?.email;
   const item = (v, t, sub) => `<button class="nav ${view === v ? 'on' : ''}" data-v="${v}"><b>${t}</b><small>${sub}</small></button>`;
-  $('#side').innerHTML = `<h6>TABS</h6>${item('tabs', 'This browser', n + ' tabs')}<h6>LIBRARY</h6>${item('sessions', 'Sessions', all.filter(s => !s.auto).length + ' saved')}${item('history', 'History', all.filter(s => s.auto).length + ' snapshots')}<h6>MORE</h6>${item('import', 'Import', 'URLs or backup')}${item('settings', 'Settings', 'Backup, auto-save')}`;
+  $('#side').innerHTML = `<h6>TABS</h6>${item('tabs', 'This browser', n + ' tabs')}<h6>LIBRARY</h6>${item('sessions', 'Sessions', all.filter(s => !s.auto).length + ' saved')}${item('history', 'History', all.filter(s => s.auto).length + ' snapshots')}<h6>MORE</h6>${item('import', 'Import', 'URLs or backup')}${item('settings', 'Settings', email ? esc(email) : 'Backup, auto-save')}`;
 }
 async function renderSessions(auto) {
   if (!auto) renderRail();
@@ -194,16 +194,45 @@ async function renderImport() {
   };
 }
 
+// Auth/sync run in the service worker; the page asks it via messages.
+const bg = async type => { const r = await chrome.runtime.sendMessage({ type }); if (!r?.ok) throw new Error(r?.error || 'No response'); return r.r; };
+async function renderAccount() {
+  const el = $('#acct');
+  if (!el) return;
+  const st = await bg('status').catch(e => ({ error: e.message })), s = st.state || {};
+  const head = '<h3 style="margin-top:0;padding-top:0;border:0">Account &amp; sync</h3>';
+  if (st.error) return el.innerHTML = head + `<small>${esc(st.error)}</small>`;
+  if (!st.configured) return el.innerHTML = head + "<small>Cloud sync isn't configured in this build.</small>";
+  if (!st.email) el.innerHTML = head + `${s.lastError ? `<p><small>${esc(s.lastError)}</small></p>` : ''}<div class="bar"><button class="pri" data-acct="signIn">Sign in with Google</button></div>
+    <p><small>Optional. When signed in, your sessions and history snapshots are stored in TabKeeper's cloud (Firebase) under your Google account.</small></p>`;
+  else el.innerHTML = head + `<div><b>${esc(st.email)}</b> <small>${s.lastError ? 'Sync error: ' + esc(s.lastError) : s.lastSync ? 'Synced ' + esc(ago(s.lastSync)) : 'Not synced yet'}${s.skipped ? ` · ${+s.skipped} skipped (too large or invalid)` : ''}</small></div>
+    <label><input type="checkbox" id="sh" ${(await C.settings()).syncHistory ? 'checked' : ''}> Sync history snapshots</label>
+    <div class="bar"><button class="pri" data-acct="syncNow">Sync now</button><button data-acct="signOut">Sign out</button><button class="danger" data-acct="deleteCloud">Delete my cloud data</button></div>`;
+  el.querySelectorAll('[data-acct]').forEach(b => b.onclick = async () => {
+    const t = b.dataset.acct;
+    if (t === 'deleteCloud' && !(await ask('Delete all your TabKeeper data from the cloud and sign out? Sessions on this computer stay.', { ok: 'Delete cloud data', danger: true }))) return;
+    b.disabled = true;
+    try {
+      const r = await bg(t);
+      // signed into a different account than last time: copying local sessions into it is the user's call
+      if (r?.switched) toast(await ask(`You signed in as a different account. Copy your local sessions into ${r.email}?`, { ok: 'Copy' }) ? (await bg('syncNow'), 'Copied to ' + r.email) : (await bg('signOut'), 'Signed out'));
+      else toast({ signIn: 'Signed in', syncNow: 'Sync finished', signOut: 'Signed out', deleteCloud: 'Cloud data deleted' }[t]);
+    } catch (e) { toast(e.message); }
+    renderAccount();
+  });
+  if ($('#sh')) $('#sh').onchange = e => C.patchSettings({ syncHistory: e.target.checked });
+}
 async function renderSettings() {
   const c = await C.settings(), t = await C.trash();
-  $('#app').innerHTML = `<label>Auto-snapshot every <input type="number" id="am" min="0" value="${c.autoMinutes}" style="width:70px"> min (0 = off)</label>
+  $('#app').innerHTML = `<div id="acct"></div><h3>Snapshots &amp; behavior</h3><label>Auto-snapshot every <input type="number" id="am" min="0" value="${c.autoMinutes}" style="width:70px"> min (0 = off)</label>
   <label>Keep last <input type="number" id="ka" min="1" value="${c.keepAuto}" style="width:70px"> auto snapshots</label>
   <label>Confirm before closing more than <input type="number" id="co" min="1" value="${c.confirmOver}" style="width:70px"> tabs</label>
   <label><input type="checkbox" id="lz" ${c.lazy ? 'checked' : ''}> Lazy restore (restored tabs stay unloaded until clicked)</label>
   <label><input type="checkbox" id="dd" ${c.dedupeOnSave ? 'checked' : ''}> Close duplicate tabs on each auto-snapshot</label>
   <div class="bar"><button class="pri" id="sv">Save settings</button><button id="bk">Export backup</button><a href="chrome://extensions/shortcuts" data-open="chrome://extensions/shortcuts">Keyboard shortcuts</a></div>
-  <h3>Recently deleted</h3>${t.map(s => `<div class="tab"><a href="#">${esc(s.name)} <small>${C.flat(s).length} tabs</small></a><button data-undel="${s.id}">Restore</button></div>`).join('') || '<small>Empty</small>'}`;
-  $('#sv').onclick = async () => { await chrome.storage.local.set({ settings: { autoMinutes: +$('#am').value, keepAuto: +$('#ka').value, lazy: $('#lz').checked, dedupeOnSave: $('#dd').checked, confirmOver: +$('#co').value || 15 } }); toast('Saved'); };
+  <h3>Recently deleted</h3>${t.map(s => `<div class="tab"><a href="#">${esc(s.name)} <small>${C.flat(s).length} tabs</small></a><button data-undel="${esc(s.id)}">Restore</button></div>`).join('') || '<small>Empty</small>'}`;
+  renderAccount();
+  $('#sv').onclick = async () => { await C.patchSettings({ autoMinutes: +$('#am').value, keepAuto: +$('#ka').value, lazy: $('#lz').checked, dedupeOnSave: $('#dd').checked, confirmOver: +$('#co').value || 15 }); toast('Saved'); };
   $('#bk').onclick = async () => dl(`tabkeeper-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ v: 1, sessions: await C.sessions() }));
 }
 
@@ -289,7 +318,7 @@ document.addEventListener('keydown', async e => {
   if (e.key === 'Escape') { picked.clear(); renderTabs(); }
 });
 $('#q').addEventListener('input', e => { query = e.target.value; render(); });
-chrome.storage.onChanged.addListener((c, area) => { if (area !== 'local') return; renderSide(); if (['sessions', 'history'].includes(view) && !query) render(); });
+chrome.storage.onChanged.addListener((c, area) => { if (area !== 'local') return; renderSide(); if (c.auth || c.syncState) renderAccount(); if (['sessions', 'history'].includes(view) && !query) render(); });
 let tm; const live = () => { clearTimeout(tm); tm = setTimeout(() => { if (view === 'tabs') renderTabs(); if (view === 'sessions' && !$('#rail').hidden) renderRail(); renderSide(); }, 250); };
 ['onCreated', 'onRemoved', 'onUpdated', 'onMoved', 'onAttached', 'onDetached'].forEach(ev => chrome.tabs[ev].addListener(live));
 chrome.windows.onRemoved.addListener(live);

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TabKeeper",
-  "version": "0.3.0",
-  "description": "Save, search and restore browser sessions. Local-only.",
+  "version": "0.4.0",
+  "description": "Save, search and restore browser sessions. Local-first, with optional Google sign-in for cloud sync.",
   "permissions": [
     "tabs",
     "tabGroups",
@@ -10,7 +10,13 @@
     "unlimitedStorage",
     "alarms",
     "favicon",
-    "clipboardWrite"
+    "clipboardWrite",
+    "identity"
+  ],
+  "host_permissions": [
+    "https://identitytoolkit.googleapis.com/*",
+    "https://securetoken.googleapis.com/*",
+    "https://firestore.googleapis.com/*"
   ],
   "background": {
     "service_worker": "background.js",

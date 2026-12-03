@@ -1,4 +1,6 @@
 import { saveSession, saveSnapshot, settings, closeDuplicates, capture, syncTracked, untrack } from './core.js';
+import { configured, user, signIn, signOut } from './auth.js';
+import { syncNow, deleteCloud } from './sync.js';
 
 const badge = async () => {
   const n = (await chrome.tabs.query({})).length;
@@ -61,11 +63,31 @@ chrome.tabGroups.onUpdated.addListener(g => mark(g.windowId));
 
 chrome.runtime.onInstalled.addListener(() => { arm(); badge(); seed(); });
 chrome.runtime.onStartup.addListener(() => { arm(); badge(); seed(); untrack(); }); // window ids change across restarts
-chrome.storage.onChanged.addListener(c => { if (c.settings) arm(); });
+// Cloud sync triggers: full on sign-in, the auto alarm and "Sync now"; push-only 10s after local session changes
+// (a no-op without network when nothing changed since the last sync, e.g. after sync's own writes).
+let syncTimer;
+chrome.storage.onChanged.addListener((c, area) => {
+  if (area !== 'local') return;
+  if (c.settings) arm();
+  if (c.sessions) { clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow({ full: false }), 10e3); }
+});
+// Page -> SW requests (auth/sync run in one place). Only known types from this extension.
+const MSG = {
+  status: async () => ({ configured: configured(), email: (await user())?.email || null, state: (await chrome.storage.local.get('syncState')).syncState || null }),
+  signIn: async () => { const r = await signIn(); if (!r.switched) syncNow(); return r; },
+  syncNow: () => syncNow(), signOut, deleteCloud,
+};
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  const fn = sender.id === chrome.runtime.id && typeof m?.type === 'string' && Object.hasOwn(MSG, m.type) && MSG[m.type];
+  if (!fn) return false;
+  fn().then(r => reply({ ok: true, r }), e => reply({ ok: false, error: String(e?.message || e) }));
+  return true;
+});
 chrome.alarms.onAlarm.addListener(async a => {
   if (a.name !== 'auto') return;
   if ((await settings()).dedupeOnSave) await closeDuplicates(true, true);
   await saveSession({ name: 'Auto ' + new Date().toLocaleString(), auto: true });
+  syncNow();
 });
 ['onCreated', 'onRemoved'].forEach(e => chrome.tabs[e].addListener(badge));
 chrome.commands.onCommand.addListener(c => {

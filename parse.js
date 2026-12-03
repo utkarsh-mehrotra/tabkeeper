@@ -49,8 +49,66 @@ export function validSessions(data) {
     if (!windows.length) return [];
     return [{
       id: s.id != null && s.id !== '' ? String(s.id) : crypto.randomUUID(),
-      name: String(s.name ?? ''), created: Number.isFinite(s.created) ? s.created : Date.now(),
+      name: String(s.name ?? ''), created: Number.isFinite(s.created) ? s.created : Date.now(), ...(Number.isFinite(s.updated) && { updated: s.updated }),
       auto: !!s.auto, starred: !!s.starred, tags: cleanTags(s.tags), groups: isObj(s.groups) ? s.groups : {}, windows,
     }];
   });
 }
+
+// ---- Cloud sync planning (pure). Remote docs: users/{uid}/sessions/{id} = {data, updated, deleted, auto}.
+// Newer `updated` wins (missing = created); equal = no-op. Remote data is untrusted: parseRemote validates it.
+export const MAX_DOC = 900 * 1024;
+const ver = s => s.updated ?? s.created ?? 0;
+const okId = id => /^[\w-]{1,128}$/.test(id); // safe as a Firestore doc id
+// Upload form of a local session (no `track`: window ids are per-device), or null if too large.
+const encode = l => { const { track, ...rest } = l, data = JSON.stringify(rest); return new TextEncoder().encode(data).length > MAX_DOC ? null : data; };
+
+// Full reconcile on metadata. remote: [{id, updated, deleted, auto}] (listed without `data`); tombs: [{id, t, auto, prune}].
+// Returns ids to pull (caller fetches each doc and runs parseRemote). Prune tombstones (keepAuto housekeeping) are
+// device-local: they never delete remotely and the id is not re-pulled.
+export function planSync(local, remote, tombs = [], { syncHistory = true } = {}) {
+  const L = new Map(local.map(s => [s.id, s])), R = new Map(remote.map(d => [d.id, d])), T = new Map(tombs.map(t => [t.id, t]));
+  const out = { push: [], pushDeleted: [], pull: [], deleteLocal: [], skipped: 0 };
+  for (const id of new Set([...L.keys(), ...R.keys(), ...T.keys()])) {
+    const l = L.get(id), r = R.get(id), t = T.get(id);
+    if (!okId(id)) { if (l) out.skipped++; continue; }
+    if (l) {
+      if (l.auto && !syncHistory) continue;
+      if (r && ver(l) === r.updated) continue;
+      if (!r || ver(l) > r.updated) { const data = encode(l); data ? out.push.push({ id, data, updated: ver(l), auto: !!l.auto }) : out.skipped++; }
+      else if (r.deleted) out.deleteLocal.push(id);
+      else out.pull.push({ id, updated: r.updated });
+      continue;
+    }
+    if ((r?.auto || t?.auto) && !syncHistory) continue;
+    if (t?.prune) continue;
+    if (t && r && !r.deleted && t.t > r.updated) out.pushDeleted.push({ id, t: t.t, auto: !!t.auto });
+    else if (r && !r.deleted && (!t || r.updated > t.t)) out.pull.push({ id, updated: r.updated });
+  }
+  return out;
+}
+
+// A fetched doc {id, data, updated} -> validated session (updated from the doc), or null if invalid/excluded.
+export function parseRemote(doc, { syncHistory = true } = {}) {
+  let s;
+  try { s = validSessions({ sessions: [JSON.parse(doc.data)] })[0]; } catch {}
+  if (!s || s.id !== doc.id || (s.auto && !syncHistory)) return null;
+  return { ...s, updated: doc.updated };
+}
+
+// Push-only plan (no remote list) from `synced` = {id: version last known on the server}. needFull when a session was
+// never synced (creating docs is left to a full sync, which can detect a cloud reset first).
+export function planPush(local, tombs, synced, { syncHistory = true } = {}) {
+  const out = { push: [], pushDeleted: [], skipped: 0, needFull: false }, has = id => Object.hasOwn(synced, id), ids = new Set(local.map(l => l.id));
+  for (const l of local) {
+    if ((l.auto && !syncHistory) || !okId(l.id)) continue;
+    if (!has(l.id)) { out.needFull = true; continue; }
+    if (ver(l) > synced[l.id]) { const data = encode(l); data ? out.push.push({ id: l.id, data, updated: ver(l), auto: !!l.auto }) : out.skipped++; }
+  }
+  for (const t of tombs) if (!t.prune && !(t.auto && !syncHistory) && !ids.has(t.id) && has(t.id) && t.t > synced[t.id]) out.pushDeleted.push({ id: t.id, t: t.t, auto: !!t.auto });
+  return out;
+}
+
+// Remote docs are only ever removed by "Delete my cloud data", so if none of the docs this device synced remain,
+// the cloud was reset from another device.
+export const isCloudReset = (synced, remote) => Object.keys(synced).length > 0 && !remote.some(d => Object.hasOwn(synced, d.id));
