@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "TabKeeper",
+  "version": "0.3.0",
+  "description": "Save, search and restore browser sessions. Local-only.",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "unlimitedStorage",
+    "alarms",
+    "favicon",
+    "clipboardWrite"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open TabKeeper"
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "commands": {
+    "save-session": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Save current session"
+    },
+    "stash-session": {
+      "suggested_key": {
+        "default": "Alt+Shift+X"
+      },
+      "description": "Stash: save session and close all tabs"
+    },
+    "open-dashboard": {
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
+      "description": "Open dashboard"
+    }
+  }
+}
