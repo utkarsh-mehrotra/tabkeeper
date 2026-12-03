@@ -1,5 +1,16 @@
 import * as C from './core.js';
 const $ = s => document.querySelector(s);
+const THEMES = { system: '◐ System', light: '☀ Light', dark: '☾ Dark' };
+let theme;
+const setTheme = t => {
+  if (!THEMES[t]) t = 'system';
+  theme = t;
+  t === 'system' ? delete document.documentElement.dataset.theme : document.documentElement.dataset.theme = t;
+  $('#theme').textContent = THEMES[t]; $('#theme').setAttribute('aria-label', `Theme: ${t}. Click to change`);
+  try { localStorage.tkTheme = t; } catch {}
+};
+setTheme(localStorage.tkTheme);
+$('#theme').onclick = () => { const k = Object.keys(THEMES); setTheme(k[(k.indexOf(theme) + 1) % k.length]); };
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const fav = u => `chrome-extension://${chrome.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(u)}&size=16`;
 const COLORS = { grey: '#9aa0a6', blue: '#1a73e8', red: '#d93025', yellow: '#f9ab00', green: '#188038', pink: '#d01884', purple: '#9334e6', cyan: '#007b83', orange: '#e8710a' };
