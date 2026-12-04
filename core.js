@@ -54,8 +54,11 @@ async function insert(snap, name, auto) {
   let all = await sessions();
   const now = Date.now(), s = { id: crypto.randomUUID(), name: name || new Date().toLocaleString(), created: now, updated: now, auto, ...snap };
   if (auto) {
-    const last = all.find(x => x.auto);
+    // compare with this device's last auto snapshot: synced ones from other devices interleave by time
+    const { lastAuto } = await chrome.storage.local.get('lastAuto');
+    const last = lastAuto ? all.find(x => x.id === lastAuto) : all.find(x => x.auto);
     if (last && sig(last) === sig(s)) return null;
+    await chrome.storage.local.set({ lastAuto: s.id });
   }
   all.unshift(s);
   await put(await prune(all, cfg));
