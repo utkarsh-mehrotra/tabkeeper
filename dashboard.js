@@ -119,9 +119,9 @@ async function renderTabs() {
   }
 }
 async function renderSide() {
-  const wins = await liveTabs(), n = wins.reduce((a, w) => a + w.tabs.length, 0), all = await C.sessions(), email = (await chrome.storage.local.get('auth')).auth?.email;
+  const wins = await liveTabs(), n = wins.reduce((a, w) => a + w.tabs.length, 0), all = await C.sessions();
   const item = (v, t, sub) => `<button class="nav ${view === v ? 'on' : ''}" data-v="${v}"><b>${t}</b><small>${sub}</small></button>`;
-  $('#side').innerHTML = `<h6>TABS</h6>${item('tabs', 'This browser', n + ' tabs')}<h6>LIBRARY</h6>${item('sessions', 'Sessions', all.filter(s => !s.auto).length + ' saved')}${item('history', 'History', all.filter(s => s.auto).length + ' snapshots')}<h6>MORE</h6>${item('import', 'Import', 'URLs or backup')}${item('settings', 'Settings', email ? esc(email) : 'Backup, auto-save')}`;
+  $('#side').innerHTML = `<h6>TABS</h6>${item('tabs', 'This browser', n + ' tabs')}<h6>LIBRARY</h6>${item('sessions', 'Sessions', all.filter(s => !s.auto).length + ' saved')}${item('history', 'History', all.filter(s => s.auto).length + ' snapshots')}<h6>MORE</h6>${item('import', 'Import', 'URLs or backup')}${item('settings', 'Settings', 'Backup, auto-save')}`;
 }
 async function renderSessions(auto) {
   if (!auto) renderRail();
@@ -197,9 +197,11 @@ async function renderImport() {
 // Auth/sync run in the service worker; the page asks it via messages.
 const bg = async type => { const r = await chrome.runtime.sendMessage({ type }); if (!r?.ok) throw new Error(r?.error || 'No response'); return r.r; };
 async function renderAccount() {
-  const el = $('#acct');
-  if (!el) return;
+  const el = $('#acct'), me = $('#me');
   const st = await bg('status').catch(e => ({ error: e.message })), s = st.state || {};
+  // header button: avatar initial when signed in, "Sign in" otherwise
+  me.textContent = st.email ? st.email[0].toUpperCase() : 'Sign in'; me.className = st.email ? 'avatar' : '';
+  me.title = st.email || 'Account & sync'; me.setAttribute('aria-label', st.email ? 'Account: ' + st.email : 'Sign in');
   const head = '<h3 style="margin-top:0;padding-top:0;border:0">Account &amp; sync</h3>';
   if (st.error) return el.innerHTML = head + `<small>${esc(st.error)}</small>`;
   if (!st.configured) return el.innerHTML = head + "<small>Cloud sync isn't configured in this build.</small>";
@@ -224,14 +226,13 @@ async function renderAccount() {
 }
 async function renderSettings() {
   const c = await C.settings(), t = await C.trash();
-  $('#app').innerHTML = `<div id="acct"></div><h3>Snapshots &amp; behavior</h3><label>Auto-snapshot every <input type="number" id="am" min="0" value="${c.autoMinutes}" style="width:70px"> min (0 = off)</label>
+  $('#app').innerHTML = `<h3 style="padding-top:0;border:0">Snapshots &amp; behavior</h3><label>Auto-snapshot every <input type="number" id="am" min="0" value="${c.autoMinutes}" style="width:70px"> min (0 = off)</label>
   <label>Keep last <input type="number" id="ka" min="1" value="${c.keepAuto}" style="width:70px"> auto snapshots</label>
   <label>Confirm before closing more than <input type="number" id="co" min="1" value="${c.confirmOver}" style="width:70px"> tabs</label>
   <label><input type="checkbox" id="lz" ${c.lazy ? 'checked' : ''}> Lazy restore (restored tabs stay unloaded until clicked)</label>
   <label><input type="checkbox" id="dd" ${c.dedupeOnSave ? 'checked' : ''}> Close duplicate tabs on each auto-snapshot</label>
   <div class="bar"><button class="pri" id="sv">Save settings</button><button id="bk">Export backup</button><a href="chrome://extensions/shortcuts" data-open="chrome://extensions/shortcuts">Keyboard shortcuts</a></div>
   <h3>Recently deleted</h3>${t.map(s => `<div class="tab"><a href="#">${esc(s.name)} <small>${C.flat(s).length} tabs</small></a><button data-undel="${esc(s.id)}">Restore</button></div>`).join('') || '<small>Empty</small>'}`;
-  renderAccount();
   $('#sv').onclick = async () => { await C.patchSettings({ autoMinutes: +$('#am').value, keepAuto: +$('#ka').value, lazy: $('#lz').checked, dedupeOnSave: $('#dd').checked, confirmOver: +$('#co').value || 15 }); toast('Saved'); };
   $('#bk').onclick = async () => dl(`tabkeeper-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ v: 1, sessions: await C.sessions() }));
 }
@@ -324,3 +325,4 @@ let tm; const live = () => { clearTimeout(tm); tm = setTimeout(() => { if (view 
 chrome.windows.onRemoved.addListener(live);
 addEventListener('hashchange', () => { view = location.hash.slice(1) || 'tabs'; render(); });
 render();
+renderAccount();
